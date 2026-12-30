@@ -1,0 +1,44 @@
+{
+  "name": "@local/dsh-window-pin",
+  "version": "1.1.1",
+  "private": true,
+  "description": "Adds a pin button beside the Windows caption buttons to keep the DeepSeek Harness window always on top.",
+  "type": "module",
+  "homepage": "https://github.com/zonergetic/dsh-window-pin#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/zonergetic/dsh-window-pin.git"
+  },
+  "bugs": {
+    "url": "https://github.com/zonergetic/dsh-window-pin/issues"
+  },
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "always-on-top",
+    "windows"
+  ],
+  "exports": {
+    ".": "./index.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "cordis.patch.yml",
+    "helper/DshPin.exe",
+    "helper/DshPin.cs",
+    "helper/app.manifest",
+    "helper/build.ps1",
+    "locale/*.json",
+    "icon.svg",
+    "docs/assets/preview.png",
+    "README.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}
