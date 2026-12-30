@@ -2,6 +2,7 @@
   "name": "@local/dsh-window-pin",
   "version": "1.1.1",
   "private": true,
+  "license": "MIT",
   "description": "Adds a pin button beside the Windows caption buttons to keep the DeepSeek Harness window always on top.",
   "type": "module",
   "homepage": "https://github.com/zonergetic/dsh-window-pin#readme",
@@ -34,6 +35,7 @@
     "locale/*.json",
     "icon.svg",
     "docs/assets/preview.png",
+    "LICENSE",
     "README.md"
   ],
   "dsh": {

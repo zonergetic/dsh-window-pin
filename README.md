@@ -219,4 +219,6 @@ powershell -ExecutionPolicy Bypass -File .\helper\build.ps1
 
 ## 许可证
 
-本仓库目前未附带开源许可证文件，默认保留所有权利。如需以 MIT 等许可证使用或分发，请先在仓库中添加对应的 `LICENSE` 文件。
+本项目采用 [MIT License](LICENSE) 开源，Copyright © 2026 Zonergetic。
+
+你可以在遵守 MIT 许可证的前提下自由使用、修改、分发本项目，包括用于商业用途；分发时请保留版权声明和许可证文本。
