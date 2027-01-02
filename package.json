@@ -35,6 +35,7 @@
     "locale/*.json",
     "icon.svg",
     "docs/assets/preview.png",
+    "docs/assets/icon.png",
     "LICENSE",
     "THIRD_PARTY_NOTICES.md",
     "README.md"

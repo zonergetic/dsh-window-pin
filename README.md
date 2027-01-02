@@ -154,7 +154,8 @@ dsh-window-pin/
 │  └─ build.ps1             # 使用 .NET Framework csc.exe 重新编译 helper
 ├─ docs/
 │  └─ assets/
-│     └─ preview.png        # README 状态预览图（真实运行截图）
+│     ├─ preview.png        # README / 市场状态预览图（真实运行截图）
+│     └─ icon.png           # 插件市场卡片图标（由 icon.svg 渲染的 288×288 位图）
 └─ README.md
 ```
 
