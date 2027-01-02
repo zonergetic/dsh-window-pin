@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-window-pin",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "private": true,
   "license": "MIT",
   "description": "Adds a pin button beside the Windows caption buttons to keep the DeepSeek Harness window always on top.",

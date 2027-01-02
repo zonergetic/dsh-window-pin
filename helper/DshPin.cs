@@ -1,4 +1,4 @@
-// DshPin v2.0.0 - DeepSeek Harness 桌面窗口右上角「置顶」按钮（只做置顶，不动原生最小化/最大化/关闭）
+// DshPin v2.0.1 - DeepSeek Harness 桌面窗口右上角「置顶」按钮（只做置顶，不动原生最小化/最大化/关闭）
 // 说明：DeepSeek Harness 桌面窗口没有控制置顶的公开 API，本程序是运行在本机的 Win32 小工具：
 //       在 DeepSeek Harness 窗口原生三个标题栏按钮的左侧嵌一个同色同风格的「置顶」按钮，
 //       点击用 SetWindowPos(HWND_TOPMOST) 切换窗口置顶。
@@ -18,6 +18,8 @@
 //   - 移除 WinForms 即时白色 ToolTip，改为自定义分层提示框：悬停约 750ms 后出现在鼠标右下方，
 //     深色主题为深灰底+浅灰字，浅色主题为白底+深色字，点击后直到鼠标离开不再弹出；
 //   - 非置顶时不再周期性对按钮调用 SetWindowPos 重排，避免无谓地把按钮/属主拉回 Chrome 之上；
+// v2.0.1：
+//   - 修正图钉路径的 GDI+ 矩阵顺序（先缩放再平移），并按标题栏垂直中心定位，图标不再偏离按钮中心；
 //   - 置顶切换沿用 SetWindowPos 的显式置顶/取消接口，并在取消时清理按钮自身状态。
 // 设计要点：
 //   - 仅由 DSH 插件宿主启动/托管，不常驻托盘、不写开机自启注册表；
@@ -1069,13 +1071,18 @@ namespace DshPin
                         Color c = pinned ? themeAccent : themeIcon;
                         float iconPx = (float)Math.Round(IconSizeDip * scale);
                         float ox = (w - iconPx) / 2f;
-                        float oy = (h - iconPx) / 2f;
+                        // 按钮从标题栏顶部下方 topInset 像素处开始；按整个标题栏的垂直中心对齐，
+                        // 让图钉和原生最小化/最大化/关闭图标处在同一条水平中线上。
+                        float centerY = h * 0.5f - topInset * 0.5f;
+                        float oy = centerY - iconPx / 2f;
                         using (GraphicsPath body = BuildPinBodyPath())
                         using (GraphicsPath needle = BuildPinNeedlePath())
                         using (Matrix m = new Matrix())
                         {
-                            m.Translate(ox, oy, MatrixOrder.Append);
+                            // GDI+ 行向量约定下，先 Append 缩放再 Append 平移，才能得到 p * scale + offset。
+                            // 顺序反过来会把偏移量也缩放，图钉看起来会偏右下。
                             m.Scale(iconPx / 24f, iconPx / 24f, MatrixOrder.Append);
+                            m.Translate(ox, oy, MatrixOrder.Append);
                             body.Transform(m);
                             needle.Transform(m);
                             float stroke = iconPx * (2f / 24f);
