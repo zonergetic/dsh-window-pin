@@ -125,7 +125,7 @@ flowchart LR
 - 插件本身是一个仅 Host 侧的 DSH bundle（`index.js`），在 Windows 桌面宿主中启动并托管 `helper/DshPin.exe`；浏览器 / 非 Windows 宿主会直接跳过。
 - `DshPin.exe` 是一个 Win32 原生小工具（.NET Framework 4.x + WinForms）：用 `SetWindowPos(HWND_TOPMOST / HWND_NOTOPMOST)` 切换目标窗口的置顶层级，并创建一个不抢焦点的 owned window 作为图钉按钮。
 - 按钮是一个逐像素分层窗口（`WS_EX_LAYERED` + `UpdateLayeredWindow`）：背景像素完全透明（以 alpha=1 参与命中测试），直接透出 DSH 自己的标题栏；只需要为矢量图钉和悬停 / 按下蒙层着色。图钉由 Lucide `pin` 路径以抗锯齿方式绘制，不依赖系统图标字体。
-- 悬停底色用 `hoverProgress` 线性渐变：移入 120ms 从 0 渐变到 1，移出 100ms 从当前值回落到 0；深色主题叠加 13% 白色（按下 20%），浅色主题叠加 6% 黑色（按下 12%）。动画由 16ms 定时器驱动，结束后恢复低频节能节拍。
+- 悬停底色用 `hoverProgress` 缓出渐变（ease-out）：移入 120ms 从 0 缓出到 1，移出 100ms 从当前值缓出回落到 0；深色主题叠加 13% 白色（按下 20%），浅色主题叠加 6% 黑色（按下 12%）。动画由 16ms 定时器驱动，结束后恢复低频节能节拍。
 - 悬停提示框是一个独立的无边框置顶 `WS_EX_TRANSPARENT` 小窗口（不抢焦点、鼠标穿透）：悬停满 750ms 后才显示在光标右下方（超出屏幕时自动翻到另一侧），移出、按下、切换置顶或隐藏按钮时立即消失。
 - 使用 WinEvent 钩子 + 定时器（前台 16ms / 后台 48ms）跟随窗口移动、缩放、最大化和最小化；通过 DWM 扩展边框与 `GetDpiForWindow` 适配不同 DPI 和窗口圆角。
 - 前景时以 16ms 节拍采样标题栏颜色，并通过“原生最小化按钮 / 网页标题栏”的深浅一致性校验跳过切换过渡帧；后台降到 250ms 节拍，减少空闲唤醒。
