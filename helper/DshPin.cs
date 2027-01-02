@@ -1,4 +1,4 @@
-// DshPin v1.1.1 - DeepSeek Harness 桌面窗口右上角「置顶」按钮（只做置顶，不动原生最小化/最大化/关闭）
+// DshPin v2.0.0 - DeepSeek Harness 桌面窗口右上角「置顶」按钮（只做置顶，不动原生最小化/最大化/关闭）
 // 说明：DeepSeek Harness 桌面窗口没有控制置顶的公开 API，本程序是运行在本机的 Win32 小工具：
 //       在 DeepSeek Harness 窗口原生三个标题栏按钮的左侧嵌一个同色同风格的「置顶」按钮，
 //       点击用 SetWindowPos(HWND_TOPMOST) 切换窗口置顶。
@@ -12,6 +12,13 @@
 //     分层窗口每 500ms 心跳重绘并在 UpdateLayeredWindow 失败后自动重试；DSH 回到前台、按钮被系统
 //     重新显示时立即重排到属主正上方并重绘；窗口刚启动尚未设置标题时也按 Electron 主进程 PID 附着；
 //     单实例互斥量按目标 PID 隔离，避免旧实例延迟新实例。
+// v2.0.0：
+//   - 图钉改为 Lucide `pin` 矢量图标（ISC 许可，见 THIRD_PARTY_NOTICES.md），不再依赖 Fluent/MDL2 字体；
+//   - 悬停/离开改为 120ms/100ms 的线性渐变动画，深色与浅色主题分别使用对应蒙层；
+//   - 移除 WinForms 即时白色 ToolTip，改为自定义分层提示框：悬停约 750ms 后出现在鼠标右下方，
+//     深色主题为深灰底+浅灰字，浅色主题为白底+深色字，点击后直到鼠标离开不再弹出；
+//   - 非置顶时不再周期性对按钮调用 SetWindowPos 重排，避免无谓地把按钮/属主拉回 Chrome 之上；
+//   - 置顶切换沿用 SetWindowPos 的显式置顶/取消接口，并在取消时清理按钮自身状态。
 // 设计要点：
 //   - 仅由 DSH 插件宿主启动/托管，不常驻托盘、不写开机自启注册表；
 //   - 目标窗口按 --pid（Electron 主进程 PID）定位，并以窗口标题 "DeepSeek Harness" 识别主窗口；
@@ -20,6 +27,7 @@
 //   - 接入主机时读取窗口当前 WS_EX_TOPMOST 状态，避免插件重载后按钮与真实置顶状态不一致。
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -152,6 +160,9 @@ namespace DshPin
         [DllImport("user32.dll")]
         public static extern IntPtr GetForegroundWindow();
 
+        [DllImport("user32.dll")]
+        public static extern bool GetCursorPos(out POINT lpPoint);
+
         // 单调递增的 64 位毫秒时钟：不要用 Environment.TickCount（32 位，开机满 24.8 天会变成负数，
         // 导致「now - lastSample >= 40」「now < suppressUntil」等判断全部失效 —— 见 v3.2 修复）
         [DllImport("kernel32.dll")]
@@ -258,23 +269,22 @@ namespace DshPin
         private static readonly Color PinActiveColor = Color.FromArgb(0x4C, 0xC2, 0xFF);
         private static readonly Color PinActiveLightColor = Color.FromArgb(0x00, 0x67, 0xC0);
 
-        // ---- 图标字形（Segoe Fluent Icons / Segoe MDL2 Assets 同码位）----
-        private const int GlyphPin = 0xE718;
-        private const int GlyphPinSolid = 0xE842;
+        // ---- 图标：Lucide pin（24x24 viewBox，线性描边）----
+        private const double IconSizeDip = 18.0;
+        // ---- 悬停动画与提示框时序----
+        private const int HoverFadeInMs = 120;
+        private const int HoverFadeOutMs = 100;
+        private const int TooltipDelayMs = 750;
 
         // 最小化/恢复/最大化/还原 过渡动画期间隐藏按钮的时长（实测动画约 60~120ms）
         private const int TransitionSuppressMs = 190;
         // 心跳重绘间隔：即使没有收到任何事件，也定期把分层内容重新提交一次，自愈冷启动时的空白分层窗口/被遮挡
         private const int RenderHeartbeatMs = 500;
 
-        private readonly ToolTip tip = new ToolTip();
+        private readonly PinTooltip tooltip = new PinTooltip();
         private readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
-        private readonly StringFormat textFormat = new StringFormat();
         private readonly Native.WinEventDelegate winEventProc;
         private readonly Native.WinEventDelegate sysEventProc;
-
-        private FontFamily iconFamily;
-        private Font iconFont;
 
         private IntPtr winEventHook = IntPtr.Zero;  // 目标进程的位置变化事件
         private IntPtr sysEventHook = IntPtr.Zero;  // 系统最小化事件（用于瞬间隐藏）
@@ -291,6 +301,15 @@ namespace DshPin
         private bool barShown = false;
         private int hoverIndex = -1;
         private int pressedIndex = -1;
+        private double hoverProgress = 0.0;
+        private double hoverAnimFrom = 0.0;
+        private double hoverAnimTo = 0.0;
+        private long hoverAnimStart = 0;
+        private int hoverAnimDuration = 1;
+        private bool hoverAnimating = false;
+        private long hoverEnterTick = 0;
+        private bool tooltipSuppressedUntilLeave = false;
+        private bool tooltipVisible = false;
 
         private double scale = 1.5;
         private int btnW = 69;
@@ -313,7 +332,6 @@ namespace DshPin
         private long lastRenderTick = 0;      // 上一次成功提交分层窗口内容的时间
         private long lastRenderErrorLogTick = 0;
         private bool wasForeground = false;
-        private long lastZOrderTick = 0;
         private bool lightTheme = false;
         private Color themeBg = BgColor;
         private Color themeBorder = BorderColor;
@@ -352,18 +370,9 @@ namespace DshPin
             SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint |
                      ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
 
-            textFormat.Alignment = StringAlignment.Center;
-            textFormat.LineAlignment = StringAlignment.Center;
-            textFormat.FormatFlags = StringFormatFlags.NoWrap;
-
             winEventProc = new Native.WinEventDelegate(OnWinEvent);
             sysEventProc = new Native.WinEventDelegate(OnSystemEvent);
 
-            tip.ShowAlways = true;
-            tip.InitialDelay = 400;
-            tip.ReshowDelay = 200;
-
-            UpdateIconFont();
             borderPx = Math.Max(1, (int)Math.Round(1.33 * scale));
 
             IntPtr unused = Handle; // 立即创建窗口句柄（不显示）
@@ -427,6 +436,11 @@ namespace DshPin
                         barShown = false;
                         hoverIndex = -1;
                         pressedIndex = -1;
+                        hoverProgress = 0;
+                        hoverAnimating = false;
+                        hoverEnterTick = 0;
+                        tooltipSuppressedUntilLeave = false;
+                        HideTooltip();
                         wasForeground = false;
                         lastRenderTick = 0;
                         renderDirty = true;
@@ -459,7 +473,7 @@ namespace DshPin
             pinned = value;
             Diag.Log("SetPinned -> " + value);
             ApplyTopmost();
-            UpdateHoverTooltip();
+            HideTooltip();
             RenderCurrent();
             if (PinStateChanged != null) PinStateChanged();
         }
@@ -483,9 +497,7 @@ namespace DshPin
             }
             HideBarNow();
             ReleaseCapture();
-            try { tip.Dispose(); } catch { }
-            if (iconFont != null) { iconFont.Dispose(); iconFont = null; }
-            if (iconFamily != null) { iconFamily.Dispose(); iconFamily = null; }
+            try { tooltip.Dispose(); } catch { }
             Close();
             Dispose();
         }
@@ -501,6 +513,7 @@ namespace DshPin
             try { timer.Stop(); timer.Dispose(); } catch { }
             if (winEventHook != IntPtr.Zero) { Native.UnhookWinEvent(winEventHook); winEventHook = IntPtr.Zero; hookPid = 0; }
             if (sysEventHook != IntPtr.Zero) { Native.UnhookWinEvent(sysEventHook); sysEventHook = IntPtr.Zero; }
+            HideTooltip();
             ReleaseCapture();
         }
 
@@ -691,7 +704,6 @@ namespace DshPin
                     btnW = newBtnW;
                     btnH = newBtnH;
                     borderPx = Math.Max(1, (int)Math.Round(1.33 * scale));
-                    UpdateIconFont();
                 }
 
                 // 外观跟随：背景由透明分层窗口实时透出 DSH 标题栏，不再轮询“涂底色”；
@@ -700,26 +712,32 @@ namespace DshPin
                 bool foreground = Native.GetForegroundWindow() == target;
                 bool becameForeground = foreground && !wasForeground;
                 wasForeground = foreground;
-                SetTimerRate(foreground);
+                AdvanceHoverAnimation(now);
+                SetTimerRate(foreground || hoverIndex == 0 || hoverAnimating);
                 if (becameForeground)
                 {
                     // 回到前台：强制重新取色 + 重绘，避免后台期间标题栏颜色已变却仍显示旧图钉
                     renderDirty = true;
                     lastThemeSampleTick = 0;
                 }
-                if (!pinned && (becameForeground || now - lastZOrderTick >= RenderHeartbeatMs))
-                {
-                    lastZOrderTick = now;
-                    // v1.1.1：非置顶时，只要 DSH 在前台，就把按钮重新放到属主正上方；
-                    // 防止冷启动 / 切回 DSH 时按钮被标题栏或其它窗口压住，必须悬停或最大化才看得见。
-                    Native.SetWindowPos(Handle, target, 0, 0, 0, 0,
-                        Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
-                }
                 int sampleInterval = foreground ? 16 : 250;
                 if (becameForeground || now - lastThemeSampleTick >= sampleInterval)
                 {
                     lastThemeSampleTick = now;
                     SampleTheme(r);
+                }
+
+                if (hoverIndex == 0)
+                {
+                    if (!tooltipSuppressedUntilLeave && !tooltipVisible && hoverEnterTick > 0 &&
+                        now - hoverEnterTick >= TooltipDelayMs)
+                    {
+                        ShowTooltip();
+                    }
+                }
+                else if (tooltipVisible)
+                {
+                    HideTooltip();
                 }
 
                 // 贴在原生「最小化」按钮左侧：原生三按钮占右侧 3 个按钮宽，这里再往左让出一个按钮宽。
@@ -762,7 +780,7 @@ namespace DshPin
                 }
 
                 bool heartbeatDue = (now - lastRenderTick) >= RenderHeartbeatMs;
-                if (needShow || wasJustShown || boundsChanged || metricsChanged || renderDirty || becameForeground || heartbeatDue)
+                if (needShow || wasJustShown || boundsChanged || metricsChanged || renderDirty || becameForeground || heartbeatDue || hoverAnimating)
                 {
                     // RenderLayered 成功后才清除 renderDirty；失败会保留标记并在下一拍重试（v1.1.1）
                     RenderLayered(nb);
@@ -814,6 +832,11 @@ namespace DshPin
             justShown = false;
             wasForeground = false;
             lastRenderTick = 0;
+            hoverProgress = 0.0;
+            hoverAnimating = false;
+            hoverEnterTick = 0;
+            tooltipSuppressedUntilLeave = false;
+            HideTooltip();
             if (hoverIndex != -1 || pressedIndex != -1)
             {
                 hoverIndex = -1;
@@ -911,22 +934,92 @@ namespace DshPin
             return best;
         }
 
-        private void UpdateIconFont()
+        // Lucide `pin` (https://lucide.dev/icons/pin, ISC License)。
+        // 原始 SVG（24x24）：
+        //   <path d="M12 17v5"/>
+        //   <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>
+        // GDI+ 不解析 SVG，这里按原路径的直线/圆弧段采样成折线（每段圆弧 12 段，缩放后足够平滑）。
+        private static GraphicsPath BuildPinBodyPath()
         {
-            if (iconFont != null) { iconFont.Dispose(); iconFont = null; }
-            if (iconFamily == null)
+            List<PointF> pts = new List<PointF>();
+            pts.Add(new PointF(9f, 10.76f));
+            AppendArc(pts, 9.0, 10.76, 2.0, 2.0, 0.0, false, true, 7.89, 12.55);
+            pts.Add(new PointF(6.11f, 13.45f));
+            AppendArc(pts, 6.11, 13.45, 2.0, 2.0, 0.0, false, false, 5.0, 15.24);
+            pts.Add(new PointF(5f, 16f));
+            AppendArc(pts, 5.0, 16.0, 1.0, 1.0, 0.0, false, false, 6.0, 17.0);
+            pts.Add(new PointF(18f, 17f));
+            AppendArc(pts, 18.0, 17.0, 1.0, 1.0, 0.0, false, false, 19.0, 16.0);
+            pts.Add(new PointF(19f, 15.24f));
+            AppendArc(pts, 19.0, 15.24, 2.0, 2.0, 0.0, false, false, 17.89, 13.45);
+            pts.Add(new PointF(16.11f, 12.55f));
+            AppendArc(pts, 16.11, 12.55, 2.0, 2.0, 0.0, false, true, 15.0, 10.76);
+            pts.Add(new PointF(15f, 7f));
+            AppendArc(pts, 15.0, 7.0, 1.0, 1.0, 0.0, false, true, 16.0, 6.0);
+            AppendArc(pts, 16.0, 6.0, 2.0, 2.0, 0.0, false, false, 16.0, 2.0);
+            pts.Add(new PointF(8f, 2f));
+            AppendArc(pts, 8.0, 2.0, 2.0, 2.0, 0.0, false, false, 8.0, 6.0);
+            AppendArc(pts, 8.0, 6.0, 1.0, 1.0, 0.0, false, true, 9.0, 7.0);
+            GraphicsPath path = new GraphicsPath();
+            path.StartFigure();
+            path.AddLines(pts.ToArray());
+            path.CloseFigure();
+            return path;
+        }
+
+        private static GraphicsPath BuildPinNeedlePath()
+        {
+            GraphicsPath path = new GraphicsPath();
+            path.StartFigure();
+            path.AddLine(12f, 17f, 12f, 22f);
+            return path;
+        }
+
+        // SVG 椭圆弧端点参数 -> 中心参数，按 sweep 方向采样成点列（y 向下，sweep=1 为顺时针）。
+        private static void AppendArc(List<PointF> pts, double x1, double y1,
+            double rx, double ry, double phiDeg, bool largeArc, bool sweep, double x2, double y2)
+        {
+            if (rx <= 0 || ry <= 0)
             {
-                try { iconFamily = new FontFamily("Segoe Fluent Icons"); }
-                catch
-                {
-                    try { iconFamily = new FontFamily("Segoe MDL2 Assets"); }
-                    catch { iconFamily = null; }
-                }
+                pts.Add(new PointF((float)x2, (float)y2));
+                return;
             }
-            if (iconFamily != null)
+            double phi = phiDeg * Math.PI / 180.0;
+            double cosp = Math.Cos(phi), sinp = Math.Sin(phi);
+            double dx2 = (x1 - x2) / 2.0, dy2 = (y1 - y2) / 2.0;
+            double x1p = cosp * dx2 + sinp * dy2;
+            double y1p = -sinp * dx2 + cosp * dy2;
+            double rx2 = rx * rx, ry2 = ry * ry;
+            double x1p2 = x1p * x1p, y1p2 = y1p * y1p;
+            double lambda = x1p2 / rx2 + y1p2 / ry2;
+            if (lambda > 1.0)
             {
-                float em = (float)(10.67 * scale);
-                iconFont = new Font(iconFamily, em, FontStyle.Regular, GraphicsUnit.Pixel);
+                double sq = Math.Sqrt(lambda);
+                rx *= sq; ry *= sq;
+                rx2 = rx * rx; ry2 = ry * ry;
+            }
+            double num = rx2 * ry2 - rx2 * y1p2 - ry2 * x1p2;
+            double den = rx2 * y1p2 + ry2 * x1p2;
+            double coef = den == 0 ? 0 : Math.Sqrt(Math.Max(0.0, num / den));
+            if (largeArc == sweep) coef = -coef;
+            double cxp = coef * rx * y1p / ry;
+            double cyp = -coef * ry * x1p / rx;
+            double cx = cosp * cxp - sinp * cyp + (x1 + x2) / 2.0;
+            double cy = sinp * cxp + cosp * cyp + (y1 + y2) / 2.0;
+            double vx1 = (x1p - cxp) / rx, vy1 = (y1p - cyp) / ry;
+            double vx2 = (-x1p - cxp) / rx, vy2 = (-y1p - cyp) / ry;
+            double theta1 = Math.Atan2(vy1, vx1);
+            double dtheta = Math.Atan2(vx1 * vy2 - vy1 * vx2, vx1 * vx2 + vy1 * vy2);
+            if (!sweep && dtheta > 0) dtheta -= 2.0 * Math.PI;
+            else if (sweep && dtheta < 0) dtheta += 2.0 * Math.PI;
+            int n = Math.Max(4, (int)Math.Ceiling(Math.Abs(dtheta) / (Math.PI / 12.0)));
+            for (int i = 1; i <= n; i++)
+            {
+                double t = theta1 + dtheta * i / n;
+                double ux = Math.Cos(t) * rx, uy = Math.Sin(t) * ry;
+                double px = cosp * ux - sinp * uy + cx;
+                double py = sinp * ux + cosp * uy + cy;
+                pts.Add(new PointF((float)px, (float)py));
             }
         }
 
@@ -956,32 +1049,52 @@ namespace DshPin
                     using (Graphics g = Graphics.FromImage(bmp))
                     {
                         g.Clear(Color.Transparent);
-                        g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-                        g.SmoothingMode = SmoothingMode.None;
+                        g.SmoothingMode = SmoothingMode.AntiAlias;
+                        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
                         g.CompositingMode = CompositingMode.SourceOver;
 
-                        bool hover = (hoverIndex == 0);
                         bool press = (pressedIndex == 0);
-                        if (press || hover)
+                        // v2.0：平滑淡入/淡出由 hoverProgress 控制；深色主题叠白，浅色主题叠黑，合成在实时透出的标题栏上。
+                        double hoverAlpha = lightTheme ? 0.06 : 0.13;
+                        double pressAlpha = lightTheme ? 0.12 : 0.20;
+                        double alpha = Math.Max(0.0, Math.Min(1.0, hoverProgress)) * hoverAlpha;
+                        if (press) alpha = Math.Max(alpha, pressAlpha);
+                        if (alpha > 0.0005)
                         {
-                            // 不再预先给悬停背景取色涂满：在实时透出的标题栏上叠一层半透明蒙层，
-                            // 深色主题叠白 13% / 按下 20%，浅色主题叠黑 6% / 按下 12%，与 Windows 原生按钮一致。
-                            double alpha = press ? (lightTheme ? 0.12 : 0.20) : (lightTheme ? 0.06 : 0.13);
                             Color tint = lightTheme ? Color.Black : Color.White;
                             using (SolidBrush bb = new SolidBrush(Color.FromArgb((int)Math.Round(alpha * 255), tint)))
                                 g.FillRectangle(bb, 0, 0, w, h);
                         }
 
                         Color c = pinned ? themeAccent : themeIcon;
-                        int code = pinned ? GlyphPinSolid : GlyphPin;
-                        if (iconFont != null)
+                        float iconPx = (float)Math.Round(IconSizeDip * scale);
+                        float ox = (w - iconPx) / 2f;
+                        float oy = (h - iconPx) / 2f;
+                        using (GraphicsPath body = BuildPinBodyPath())
+                        using (GraphicsPath needle = BuildPinNeedlePath())
+                        using (Matrix m = new Matrix())
                         {
-                            float dx = (float)(0.67 * scale);
-                            float dy = (float)(1.0 * scale);
-                            float rectH = h - (float)Math.Round(2.67 * scale);
-                            RectangleF rf = new RectangleF(dx, dy, w, rectH);
-                            using (SolidBrush bb = new SolidBrush(c))
-                                g.DrawString(((char)code).ToString(), iconFont, bb, rf, textFormat);
+                            m.Translate(ox, oy, MatrixOrder.Append);
+                            m.Scale(iconPx / 24f, iconPx / 24f, MatrixOrder.Append);
+                            body.Transform(m);
+                            needle.Transform(m);
+                            float stroke = iconPx * (2f / 24f);
+                            using (Pen pen = new Pen(c, stroke))
+                            {
+                                pen.StartCap = LineCap.Round;
+                                pen.EndCap = LineCap.Round;
+                                pen.LineJoin = LineJoin.Round;
+                                if (pinned)
+                                {
+                                    using (SolidBrush fill = new SolidBrush(c)) g.FillPath(fill, body);
+                                    g.DrawPath(pen, needle);
+                                }
+                                else
+                                {
+                                    g.DrawPath(pen, body);
+                                    g.DrawPath(pen, needle);
+                                }
+                            }
                         }
                     }
 
@@ -1334,8 +1447,18 @@ namespace DshPin
             if (idx != hoverIndex)
             {
                 hoverIndex = idx;
-                UpdateHoverTooltip();
-                RenderCurrent();
+                if (idx == 0)
+                {
+                    tooltipSuppressedUntilLeave = false;
+                    hoverEnterTick = Native.NowTick();
+                    StartHoverAnimation(true);
+                }
+                else
+                {
+                    hoverEnterTick = 0;
+                    HideTooltip();
+                    StartHoverAnimation(false);
+                }
                 Diag.Log("hover -> " + idx);
             }
             base.OnMouseMove(e);
@@ -1343,10 +1466,12 @@ namespace DshPin
 
         protected override void OnMouseLeave(EventArgs e)
         {
-            if (hoverIndex != -1)
+            if (hoverIndex == 0 || hoverProgress > 0.0 || hoverAnimating || tooltipVisible)
             {
                 hoverIndex = -1;
-                RenderCurrent();
+                hoverEnterTick = 0;
+                HideTooltip();
+                StartHoverAnimation(false);
                 Diag.Log("hover leave");
             }
             base.OnMouseLeave(e);
@@ -1357,7 +1482,12 @@ namespace DshPin
             if (e.Button == MouseButtons.Left)
             {
                 pressedIndex = HitTest(e.X);
-                if (pressedIndex >= 0) RenderCurrent();
+                if (pressedIndex >= 0)
+                {
+                    tooltipSuppressedUntilLeave = true;
+                    HideTooltip();
+                    RenderCurrent();
+                }
             }
             base.OnMouseDown(e);
         }
@@ -1375,11 +1505,54 @@ namespace DshPin
             base.OnMouseUp(e);
         }
 
-        private void UpdateHoverTooltip()
+        private void StartHoverAnimation(bool show)
         {
-            string text = "";
-            if (hoverIndex == 0) text = pinned ? "取消置顶" : "置顶窗口（始终在最前）";
-            tip.SetToolTip(this, text);
+            hoverAnimFrom = hoverProgress;
+            hoverAnimTo = show ? 1.0 : 0.0;
+            hoverAnimDuration = show ? HoverFadeInMs : HoverFadeOutMs;
+            hoverAnimStart = Native.NowTick();
+            hoverAnimating = Math.Abs(hoverAnimTo - hoverAnimFrom) > 0.001;
+            if (!hoverAnimating) hoverProgress = hoverAnimTo;
+            renderDirty = true;
+        }
+
+        // 原生标题栏按钮的悬停淡入/淡出：v1 录屏实测约 120ms 进入、100ms 离开（30fps 下约 3~4 帧），
+        // 曲线按 ease-out（先快后慢）还原。
+        private void AdvanceHoverAnimation(long now)
+        {
+            if (!hoverAnimating) return;
+            long elapsed = now - hoverAnimStart;
+            double t = hoverAnimDuration <= 0 ? 1.0 : Math.Max(0.0, Math.Min(1.0, (double)elapsed / hoverAnimDuration));
+            double eased = 1.0 - Math.Pow(1.0 - t, 3.0);
+            double next = hoverAnimFrom + (hoverAnimTo - hoverAnimFrom) * eased;
+            if (t >= 1.0)
+            {
+                next = hoverAnimTo;
+                hoverAnimating = false;
+            }
+            if (Math.Abs(next - hoverProgress) > 0.0001 || t >= 1.0)
+            {
+                hoverProgress = next;
+                renderDirty = true;
+            }
+        }
+
+        private void ShowTooltip()
+        {
+            if (hoverIndex != 0 || tooltipVisible) return;
+            Native.POINT p;
+            if (!Native.GetCursorPos(out p)) return;
+            string text = pinned ? "取消置顶" : "置顶窗口（始终在最前）";
+            tooltip.ShowText(text, p.X, p.Y, lightTheme, (float)scale, target);
+            tooltipVisible = true;
+            Diag.Log("tooltip shown");
+        }
+
+        private void HideTooltip()
+        {
+            if (tooltipVisible) Diag.Log("tooltip hidden");
+            tooltipVisible = false;
+            try { tooltip.HideTip(); } catch { }
         }
 
         private void DoAction(int idx)
@@ -1389,6 +1562,114 @@ namespace DshPin
                 if (target == IntPtr.Zero || !Native.IsWindow(target)) return;
                 TogglePin();
             }
+        }
+    }
+
+    /// <summary>
+    /// v2.0.0 自定义提示框：不抢焦点、不进入任务栏；悬停约 750ms 后显示在鼠标右下方。
+    /// 深色主题为深灰底 + 浅灰字，浅色主题为白底 + 深色字，与 Windows 原生标题栏提示框一致。
+    /// </summary>
+    internal sealed class PinTooltip : Form
+    {
+        private string tipText = "";
+        private bool lightTheme = false;
+        private float tipScale = 1f;
+        private Font tipFont = null;
+
+        public PinTooltip()
+        {
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            TopMost = true;
+            StartPosition = FormStartPosition.Manual;
+            AutoScaleMode = AutoScaleMode.None;
+            BackColor = Color.FromArgb(31, 31, 31);
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
+        }
+
+        protected override bool ShowWithoutActivation { get { return true; } }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                CreateParams cp = base.CreateParams;
+                // WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT：不抢焦点、不占任务栏、鼠标穿透
+                cp.ExStyle |= 0x00000080 | 0x08000000 | 0x00000020;
+                return cp;
+            }
+        }
+
+        public void ShowText(string text, int cursorX, int cursorY, bool light, float scale, IntPtr target)
+        {
+            if (tipFont != null) { tipFont.Dispose(); tipFont = null; }
+            tipText = text ?? "";
+            lightTheme = light;
+            tipScale = scale;
+            tipFont = new Font("Microsoft YaHei UI", 12f * scale, FontStyle.Regular, GraphicsUnit.Pixel);
+            int padX = (int)Math.Round(8.0 * scale);
+            int padY = (int)Math.Round(5.0 * scale);
+            int border = Math.Max(1, (int)Math.Round(1.33 * scale));
+            Size ts = TextRenderer.MeasureText(tipText, tipFont, new Size(int.MaxValue, int.MaxValue),
+                TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+            int w = ts.Width + padX * 2 + border * 2;
+            int h = ts.Height + padY * 2 + border * 2;
+            Rectangle wa;
+            try { wa = Screen.FromHandle(target).WorkingArea; }
+            catch { wa = Screen.PrimaryScreen.WorkingArea; }
+            int x = cursorX + (int)Math.Round(10.0 * scale);
+            int y = cursorY + (int)Math.Round(13.0 * scale);
+            if (x + w > wa.Right) x = cursorX - w - (int)Math.Round(8.0 * scale);
+            if (y + h > wa.Bottom) y = cursorY - h - (int)Math.Round(8.0 * scale);
+            if (x < wa.Left) x = wa.Left;
+            if (y < wa.Top) y = wa.Top;
+            Bounds = new Rectangle(x, y, w, h);
+            if (!IsHandleCreated) CreateHandle();
+            if (!Visible) Show();
+            Native.SetWindowPos(Handle, Native.HWND_TOPMOST, x, y, w, h, Native.SWP_NOACTIVATE);
+            Invalidate();
+        }
+
+        public void HideTip()
+        {
+            if (IsHandleCreated && Visible) Hide();
+        }
+
+        protected override void OnPaintBackground(PaintEventArgs e) { }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            Color bg = lightTheme ? Color.White : Color.FromArgb(31, 31, 31);
+            Color fg = lightTheme ? Color.FromArgb(26, 26, 26) : Color.FromArgb(202, 202, 202);
+            Color bd = lightTheme ? Color.FromArgb(184, 184, 184) : Color.FromArgb(202, 202, 202);
+            using (SolidBrush b = new SolidBrush(bg)) g.FillRectangle(b, ClientRectangle);
+            int border = Math.Max(1, (int)Math.Round(1.33 * tipScale));
+            using (Pen p = new Pen(bd, border))
+            {
+                Rectangle r = new Rectangle(0, 0, ClientSize.Width - 1, ClientSize.Height - 1);
+                g.DrawRectangle(p, r);
+            }
+            if (tipFont != null)
+            {
+                int padX = (int)Math.Round(8.0 * tipScale);
+                int padY = (int)Math.Round(5.0 * tipScale);
+                Rectangle tr = new Rectangle(padX + border, padY + border,
+                    ClientSize.Width - (padX + border) * 2, ClientSize.Height - (padY + border) * 2);
+                TextRenderer.DrawText(g, tipText, tipFont, tr, fg,
+                    TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine |
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+            }
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && tipFont != null)
+            {
+                try { tipFont.Dispose(); } catch { }
+                tipFont = null;
+            }
+            base.Dispose(disposing);
         }
     }
 

@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Window pin button",
-    "description": "Adds a pin button to the left of the minimize button in the Windows title bar of the DeepSeek Harness desktop app. Click it to keep the window always on top (the pin turns blue), click again to release it. It stays aligned when the window is maximized, restored, resized to a narrow window, or moved; it also appears reliably after quitting and relaunching DSH. The button background is transparent to the real title bar, so switching between light and dark appearances no longer leaves a delayed background. Windows desktop app only; the browser UI is not affected. When the plugin is turned off, the button disappears and the window returns to the normal window order."
+    "description": "Adds a vector pin button to the left of the minimize button in the Windows title bar of the DeepSeek Harness desktop app. Click it to keep the window always on top (the pin turns blue); click again to release it. Hovering fades in a native-style caption tint and, after a short delay, shows a custom tooltip beside the pointer. It follows light/dark themes, resizing, maximization and cold starts. Windows desktop app only; the browser UI is not affected. Turning the plugin off removes the button and restores normal window order."
   }
 }
